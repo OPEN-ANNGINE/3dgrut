@@ -22,7 +22,6 @@ import torch
 import torchvision
 from torchmetrics import PeakSignalNoiseRatio
 from torchmetrics.image import StructuralSimilarityIndexMeasure
-from torchmetrics.image.lpip import LearnedPerceptualImagePatchSimilarity
 
 import threedgrut.datasets as datasets
 from threedgrut.model.model import MixtureOfGaussians
@@ -256,8 +255,13 @@ class Renderer:
         if self.compute_extra_metrics:
             criterions |= {
                 "ssim": StructuralSimilarityIndexMeasure(data_range=1.0).to("cuda"),
-                "lpips": LearnedPerceptualImagePatchSimilarity(net_type="vgg", normalize=True).to("cuda"),
             }
+        compute_lpips = self.compute_extra_metrics and bool(self.conf.get("compute_lpips", False))
+        if compute_lpips:
+            # Imported here: LPIPS loads (and on first use downloads) torchvision's VGG16 weights
+            from torchmetrics.image.lpip import LearnedPerceptualImagePatchSimilarity
+
+            criterions["lpips"] = LearnedPerceptualImagePatchSimilarity(net_type="vgg", normalize=True).to("cuda")
 
         output_path_renders = os.path.join(self.out_dir, f"ours_{int(self.global_step)}", "renders")
         os.makedirs(output_path_renders, exist_ok=True)
@@ -345,12 +349,13 @@ class Renderer:
                     rgb_gt_full.permute(0, 3, 1, 2),
                 ).item()
             )
-            lpips.append(
-                criterions["lpips"](
-                    pred_features_full.clip(0, 1).permute(0, 3, 1, 2),
-                    rgb_gt_full.permute(0, 3, 1, 2),
-                ).item()
-            )
+            if compute_lpips:
+                lpips.append(
+                    criterions["lpips"](
+                        pred_features_full.clip(0, 1).permute(0, 3, 1, 2),
+                        rgb_gt_full.permute(0, 3, 1, 2),
+                    ).item()
+                )
 
             # Color-corrected metrics
             pred_features_cc = color_correct_affine(pred_features_full, rgb_gt_full)
@@ -361,12 +366,13 @@ class Renderer:
                     rgb_gt_full.permute(0, 3, 1, 2),
                 ).item()
             )
-            cc_lpips.append(
-                criterions["lpips"](
-                    pred_features_cc.clip(0, 1).permute(0, 3, 1, 2),
-                    rgb_gt_full.permute(0, 3, 1, 2),
-                ).item()
-            )
+            if compute_lpips:
+                cc_lpips.append(
+                    criterions["lpips"](
+                        pred_features_cc.clip(0, 1).permute(0, 3, 1, 2),
+                        rgb_gt_full.permute(0, 3, 1, 2),
+                    ).item()
+                )
 
             # Record the time
             inference_time.append(outputs["frame_time_ms"])
@@ -377,22 +383,22 @@ class Renderer:
 
         mean_psnr = np.mean(psnr)
         mean_ssim = np.mean(ssim)
-        mean_lpips = np.mean(lpips)
         mean_cc_psnr = np.mean(cc_psnr)
         mean_cc_ssim = np.mean(cc_ssim)
-        mean_cc_lpips = np.mean(cc_lpips)
         std_psnr = np.std(psnr)
         mean_inference_time = np.mean(inference_time)
 
         table = dict(
             mean_psnr=mean_psnr,
             mean_ssim=mean_ssim,
-            mean_lpips=mean_lpips,
             mean_cc_psnr=mean_cc_psnr,
             mean_cc_ssim=mean_cc_ssim,
-            mean_cc_lpips=mean_cc_lpips,
             std_psnr=std_psnr,
         )
+        if compute_lpips:
+            mean_lpips = np.mean(lpips)
+            mean_cc_lpips = np.mean(cc_lpips)
+            table |= dict(mean_lpips=mean_lpips, mean_cc_lpips=mean_cc_lpips)
 
         if self.conf.render.enable_kernel_timings:
             table["mean_inference_time"] = f"{'{:.2f}'.format(mean_inference_time)}" + " ms/frame"
@@ -401,12 +407,12 @@ class Renderer:
         metrics_json = dict(
             mean_psnr=float(mean_psnr),
             mean_ssim=float(mean_ssim),
-            mean_lpips=float(mean_lpips),
             mean_cc_psnr=float(mean_cc_psnr),
             mean_cc_ssim=float(mean_cc_ssim),
-            mean_cc_lpips=float(mean_cc_lpips),
             mean_inference_time_ms=float(mean_inference_time),
         )
+        if compute_lpips:
+            metrics_json |= dict(mean_lpips=float(mean_lpips), mean_cc_lpips=float(mean_cc_lpips))
         metrics_path = os.path.join(self.out_dir, "metrics.json")
         with open(metrics_path, "w") as f:
             json.dump(metrics_json, f, indent=2)
@@ -417,10 +423,11 @@ class Renderer:
         if self.writer is not None:
             self.writer.add_scalar("psnr/test", mean_psnr, self.global_step)
             self.writer.add_scalar("ssim/test", mean_ssim, self.global_step)
-            self.writer.add_scalar("lpips/test", mean_lpips, self.global_step)
             self.writer.add_scalar("cc_psnr/test", mean_cc_psnr, self.global_step)
             self.writer.add_scalar("cc_ssim/test", mean_cc_ssim, self.global_step)
-            self.writer.add_scalar("cc_lpips/test", mean_cc_lpips, self.global_step)
+            if compute_lpips:
+                self.writer.add_scalar("lpips/test", mean_lpips, self.global_step)
+                self.writer.add_scalar("cc_lpips/test", mean_cc_lpips, self.global_step)
             self.writer.add_scalar("time/inference/test", mean_inference_time, self.global_step)
 
             if best_psnr_img is not None:

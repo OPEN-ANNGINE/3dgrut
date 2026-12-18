@@ -27,7 +27,6 @@ from addict import Dict
 from omegaconf import DictConfig, OmegaConf
 from torchmetrics import PeakSignalNoiseRatio
 from torchmetrics.image import StructuralSimilarityIndexMeasure
-from torchmetrics.image.lpip import LearnedPerceptualImagePatchSimilarity
 
 import threedgrut.datasets as datasets
 from threedgrut.datasets.protocols import (
@@ -436,8 +435,14 @@ class Trainer3DGRUT:
         self.criterions = Dict(
             psnr=PeakSignalNoiseRatio(data_range=1).to(self.device),
             ssim=StructuralSimilarityIndexMeasure(data_range=1.0).to(self.device),
-            lpips=LearnedPerceptualImagePatchSimilarity(net_type="vgg", normalize=True).to(self.device),
         )
+        if self.conf.get("compute_lpips", False):
+            # Imported here: LPIPS loads (and on first use downloads) torchvision's VGG16 weights
+            from torchmetrics.image.lpip import LearnedPerceptualImagePatchSimilarity
+
+            self.criterions.lpips = LearnedPerceptualImagePatchSimilarity(net_type="vgg", normalize=True).to(
+                self.device
+            )
 
     def init_experiments_tracking(self, conf: DictConfig):
         # Initialize the tensorboard writer
@@ -629,7 +634,7 @@ class Trainer3DGRUT:
 
         psnr = self.criterions["psnr"]
         ssim = self.criterions["ssim"]
-        lpips = self.criterions["lpips"]
+        lpips = self.criterions["lpips"] if "lpips" in self.criterions else None
 
         # Move losses to cpu once
         metrics["losses"] = {k: v.detach().item() for k, v in losses.items()}
@@ -653,8 +658,9 @@ class Trainer3DGRUT:
 
             with torch.cuda.nvtx.range("criterions_ssim"):
                 metrics["ssim"] = ssim(pred_features_full, rgb_gt_full).item()
-            with torch.cuda.nvtx.range("criterions_lpips"):
-                metrics["lpips"] = lpips(pred_features_full_clipped, rgb_gt_full).item()
+            if lpips is not None:
+                with torch.cuda.nvtx.range("criterions_lpips"):
+                    metrics["lpips"] = lpips(pred_features_full_clipped, rgb_gt_full).item()
 
             if iteration in self.conf.writer.log_image_views:
                 metrics["img_hit_counts"] = jet_map(outputs["hits_count"][-1], self.conf.writer.max_num_hits)
@@ -825,7 +831,8 @@ class Trainer3DGRUT:
         mean_psnr = np.mean(metrics["psnr"])
         writer.add_scalar("psnr/val", mean_psnr, global_step)
         writer.add_scalar("ssim/val", np.mean(metrics["ssim"]), global_step)
-        writer.add_scalar("lpips/val", np.mean(metrics["lpips"]), global_step)
+        if "lpips" in metrics:
+            writer.add_scalar("lpips/val", np.mean(metrics["lpips"]), global_step)
         writer.add_scalar("hits/min/val", np.mean(metrics["hits_min"]), global_step)
         writer.add_scalar("hits/max/val", np.mean(metrics["hits_max"]), global_step)
         writer.add_scalar("hits/mean/val", np.mean(metrics["hits_mean"]), global_step)

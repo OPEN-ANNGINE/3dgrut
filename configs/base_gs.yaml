@@ -21,6 +21,9 @@ test_last: true
 validate_first: false
 log_frequency: 1
 compute_extra_metrics: true
+# LPIPS(vgg) is a reported metric only (not a loss). It loads torchvision's ImageNet VGG16 weights, downloading
+# them on first use, so it is off by default; set compute_lpips=true to report LPIPS alongside PSNR and SSIM.
+compute_lpips: false
 
 enable_frame_timings: false
 
