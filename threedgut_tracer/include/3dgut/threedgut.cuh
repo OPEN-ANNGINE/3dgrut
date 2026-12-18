@@ -82,10 +82,17 @@ static_assert(TGUTProjectionParams::RequireAllSigmaPoints == false, "RequireAllS
 
 using TGUTProjector = GUTProjector<model_::Particles, TGUTProjectorParams, TGUTProjectionParams>;
 
+#ifndef GAUSSIAN_MEDIAN_DEPTH
+#define GAUSSIAN_MEDIAN_DEPTH false
+#endif
+
 struct TGUTRendererParams {
     static constexpr bool PerRayParticleFeatures = model_ExternalParams::PerRayParticleFeatures;
     static constexpr int KHitBufferSize          = GAUSSIAN_K_BUFFER_SIZE;
     static constexpr bool CustomBackward         = false;
+    // Forward depth output: the hit distance where the accumulated opacity first reaches 0.5 instead of the
+    // opacity-weighted sum of hit distances (render only; the backward pass assumes the weighted sum).
+    static constexpr bool MedianDepth            = GAUSSIAN_MEDIAN_DEPTH;
 };
 
 #include <3dgut/kernels/cuda/renderers/gutKBufferRenderer.cuh>

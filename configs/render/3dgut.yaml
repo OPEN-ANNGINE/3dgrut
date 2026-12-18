@@ -25,3 +25,7 @@ splat: # 3DGUT-specific settings
   k_buffer_size: 0  # 0 means unsorted
   global_z_order: true
   fine_grained_load_balancing: false
+  # depth output: false = the opacity-weighted sum of hit distances (what training uses); true = the hit distance
+  # where the accumulated opacity first reaches 0.5 (0 when it never does): a surface depth that does not mix a thin
+  # front surface with what lies behind it. Rendering only: it has no gradient, never train with it.
+  median_depth: false

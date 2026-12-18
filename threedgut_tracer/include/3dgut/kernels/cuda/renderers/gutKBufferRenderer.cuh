@@ -197,11 +197,17 @@ struct GUTKBufferRenderer : Params {
             ray.transmittance *= (1.0 - hitParticle.alpha);
 
         } else {
+            const float prevTransmittance = ray.transmittance;
+            const float prevHitT          = ray.hitT;
             const float hitWeight =
                 particles.densityIntegrateHit(hitParticle.alpha,
                                               ray.transmittance,
                                               hitParticle.hitT,
                                               ray.hitT);
+            if constexpr (Params::MedianDepth) {
+                // median depth: the hit at which the accumulated opacity first reaches 0.5
+                ray.hitT = ((prevTransmittance > 0.5f) && (ray.transmittance <= 0.5f)) ? hitParticle.hitT : prevHitT;
+            }
 
             // `if constexpr` branches so the SH specialization of Hit (which
             // has no `canonicalIntersection` member) is not instantiated with
@@ -476,6 +482,17 @@ struct GUTKBufferRenderer : Params {
                 ray.kill();
             }
 
+            // Median depth: the first lane at which the accumulated opacity reaches 0.5 (at most one per ray)
+            float medianHitT = -1.0f;
+            if constexpr (Params::MedianDepth) {
+                const unsigned int medianMask = __ballot_sync(WarpMask,
+                                                              validHit && (ray.transmittance > 0.5f) &&
+                                                                  (ray.transmittance * localTransmittance <= 0.5f));
+                if (medianMask) {
+                    medianHitT = __shfl_sync(WarpMask, hitT, __ffs(medianMask) - 1);
+                }
+            }
+
             // Step 5: Warp reduction for feature accumulation
             TFeaturesVec accumulatedFeatures = TFeaturesVec::zero();
             float accumulatedHitT            = 0.0f;
@@ -515,7 +532,13 @@ struct GUTKBufferRenderer : Params {
                 for (int featIdx = 0; featIdx < Particles::RayFeatureDim; ++featIdx) {
                     ray.features[featIdx] += accumulatedFeatures[featIdx];
                 }
-                ray.hitT += accumulatedHitT;
+                if constexpr (Params::MedianDepth) {
+                    if (medianHitT >= 0.0f) {
+                        ray.hitT = medianHitT;
+                    }
+                } else {
+                    ray.hitT += accumulatedHitT;
+                }
                 ray.countHit(accumulatedHitCount);
             }
 
