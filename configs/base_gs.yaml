@@ -187,6 +187,17 @@ loss:
   use_scale: false
   lambda_scale: 0.0
 
+  # Geometry priors (tac-rsr): <image stem>_prior.npz next to each image (threedgrut.datasets.dataset_colmap.load_prior).
+  # Depth: L1 on inverse camera-z depth, weighted by the prior's confidence, only where it is at least
+  # depth_prior_min_confidence, normalised by the batch's median prior inverse depth (scale-free lambda).
+  use_depth_prior: false
+  lambda_depth_prior: 0.1
+  depth_prior_min_confidence: 0.5
+  # Normal: 1 - |cos| between the normal of the rendered depth (finite differences) and the prior normal, on pixels
+  # the prior marks planar (and confident).
+  use_normal_prior: false
+  lambda_normal_prior: 0.05
+
 # Post-processing configuration
 post_processing:
   # null | "ppisp" | "linear-to-srgb"

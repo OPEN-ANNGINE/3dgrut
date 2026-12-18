@@ -40,6 +40,13 @@ class Batch:
     pixel_coords: Optional[torch.Tensor] = None  # [B, H, W, 2] (x, y) with +0.5 center offset
     # Exposure prior from EXIF metadata (mean-normalized log2 exposure [1], None if unavailable)
     exposure: Optional[torch.Tensor] = None
+    # Geometry priors (optional, from <image stem>_prior.npz next to the image): inverse camera-z depth in dataset
+    # units, a per-pixel confidence in [0, 1] (0: no prior), and a unit surface normal in the camera frame (OpenCV
+    # axes) with a planar flag; used only by the optional depth and normal prior losses.
+    prior_inv_depth: Optional[torch.Tensor] = None  # [B, H, W, 1]
+    prior_confidence: Optional[torch.Tensor] = None  # [B, H, W, 1]
+    prior_normal: Optional[torch.Tensor] = None  # [B, H, W, 3]
+    prior_planar: Optional[torch.Tensor] = None  # [B, H, W, 1] float 0/1
 
     def __post_init__(self):
         batch_size = self.T_to_world.shape[0]

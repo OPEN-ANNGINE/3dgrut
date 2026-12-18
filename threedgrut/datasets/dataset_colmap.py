@@ -80,6 +80,29 @@ def _resize_image_folder(image_dir: str, resized_dir: str, factor: int) -> str:
     return resized_dir
 
 
+PRIOR_KEYS = ("prior_inv_depth", "prior_confidence", "prior_normal", "prior_planar")
+
+
+def load_prior(path: str, h: int, w: int) -> dict:
+    """Read a geometry prior (``<image stem>_prior.npz``): ``inv_depth`` (H, W) inverse camera-z depth in dataset
+    units (0 where none), ``confidence`` (H, W) in [0, 1], optional ``normal`` (H, W, 3) camera-frame unit normals and
+    ``planar`` (H, W) bool. Returned as [1, H, W, C] float32 tensors under ``PRIOR_KEYS``."""
+    with np.load(path) as z:
+        inv = np.asarray(z["inv_depth"], np.float32)
+        conf = np.asarray(z["confidence"], np.float32)
+        if inv.shape != (h, w) or conf.shape != (h, w):
+            raise ValueError(f"prior {path} is {inv.shape}, image is {(h, w)}")
+        out = {
+            "prior_inv_depth": torch.from_numpy(inv).reshape(1, h, w, 1),
+            "prior_confidence": torch.from_numpy(np.clip(conf, 0.0, 1.0)).reshape(1, h, w, 1),
+        }
+        if "normal" in z.files:
+            out["prior_normal"] = torch.from_numpy(np.asarray(z["normal"], np.float32)).reshape(1, h, w, 3)
+            planar = np.asarray(z["planar"], np.float32) if "planar" in z.files else np.zeros((h, w), np.float32)
+            out["prior_planar"] = torch.from_numpy(planar).reshape(1, h, w, 1)
+    return out
+
+
 def _opencv_pinhole_intrinsics_from_colmap(intr_model: str, intr_params: np.ndarray, scaling_factor: float):
     """Convert COLMAP distorted pinhole parameters to OpenCVPinholeCameraModelParameters fields."""
     intr_params = np.asarray(intr_params, dtype=np.float32)
@@ -182,6 +205,7 @@ class ColmapDataset(Dataset, BoundedMultiViewDataset, DatasetVisualization):
         # numpy str array of image paths and mask paths
         self.image_paths = self.image_paths[indices]
         self.mask_paths = self.mask_paths[indices]
+        self.prior_paths = self.prior_paths[indices]
 
         self.camera_centers = self.camera_centers[indices]
         self.center, self.length_scale, self.scene_bbox = self.compute_spatial_extents()
@@ -544,6 +568,7 @@ class ColmapDataset(Dataset, BoundedMultiViewDataset, DatasetVisualization):
         self.poses = []
         self.image_paths = []
         self.mask_paths = []
+        self.prior_paths = []
 
         cam_centers = []
         for extr in logger.track(
@@ -567,6 +592,7 @@ class ColmapDataset(Dataset, BoundedMultiViewDataset, DatasetVisualization):
                 image_path = os.path.join(self.path, self.get_images_folder(), extr.name)
             self.image_paths.append(image_path)
             self.mask_paths.append(os.path.splitext(image_path)[0] + "_mask.png")
+            self.prior_paths.append(os.path.splitext(image_path)[0] + "_prior.npz")
 
         self.camera_centers = np.array(cam_centers)
         _, diagonal = get_center_and_diag(self.camera_centers)
@@ -576,6 +602,7 @@ class ColmapDataset(Dataset, BoundedMultiViewDataset, DatasetVisualization):
 
         self.image_paths = np.stack(self.image_paths, dtype=str)
         self.mask_paths = np.stack(self.mask_paths, dtype=str)
+        self.prior_paths = np.stack(self.prior_paths, dtype=str)
 
     def _lazy_worker_intrinsics_cache(self):
         """Create intrinsics cache for a specific worker."""
@@ -729,6 +756,10 @@ class ColmapDataset(Dataset, BoundedMultiViewDataset, DatasetVisualization):
             mask = torch.from_numpy(np.array(Image.open(mask_path).convert("L"))).reshape(1, actual_h, actual_w, 1)
             output_dict["mask"] = mask
 
+        # Geometry priors (depth, confidence, normal, planar flag) if a <stem>_prior.npz sits next to the image
+        if os.path.exists(prior_path := self.prior_paths[idx]):
+            output_dict.update(load_prior(prior_path, actual_h, actual_w))
+
         # Add EXIF exposure if available for this frame
         if self.exif_exposures is not None and self.exif_exposures[idx] is not None:
             output_dict["exposure"] = torch.tensor(self.exif_exposures[idx], dtype=torch.float32)
@@ -765,6 +796,10 @@ class ColmapDataset(Dataset, BoundedMultiViewDataset, DatasetVisualization):
             mask = batch["mask"][0].to(self.device, non_blocking=True) / 255.0
             mask = (mask > 0.5).to(torch.float32)
             sample["mask"] = mask
+
+        for key in PRIOR_KEYS:
+            if key in batch:
+                sample[key] = batch[key][0].to(self.device, non_blocking=True)
 
         # Add exposure prior from EXIF if available (move to GPU)
         if "exposure" in batch and batch["exposure"][0] is not None:

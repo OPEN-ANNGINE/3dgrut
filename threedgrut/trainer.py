@@ -35,6 +35,7 @@ from threedgrut.datasets.protocols import (
 )
 from threedgrut.datasets.utils import DEFAULT_DEVICE, MultiEpochsDataLoader, PointCloud
 from threedgrut.model.losses import ssim
+from threedgrut.model.prior_losses import depth_prior_loss, normal_prior_loss
 from threedgrut.model.model import MixtureOfGaussians
 from threedgrut.optimizers import SelectiveAdam
 from threedgrut.render import Renderer
@@ -741,8 +742,40 @@ class Trainer3DGRUT:
                 loss_scale = torch.abs(self.model.get_scale()).mean()
                 lambda_scale = self.conf.loss.lambda_scale
 
+        # Geometry priors (tac-rsr; off by default): depth and normal supervision where the batch carries a prior
+        loss_depth_prior = torch.zeros(1, device=self.device)
+        lambda_depth_prior = 0.0
+        min_conf = float(self.conf.loss.get("depth_prior_min_confidence", 0.5))
+        if self.conf.loss.get("use_depth_prior", False) and gpu_batch.prior_inv_depth is not None:
+            with torch.cuda.nvtx.range("loss-depth-prior"):
+                loss_depth_prior = depth_prior_loss(
+                    outputs["pred_dist"],
+                    outputs["pred_opacity"],
+                    gpu_batch.rays_dir,
+                    gpu_batch.prior_inv_depth,
+                    gpu_batch.prior_confidence,
+                    min_conf,
+                )
+                lambda_depth_prior = float(self.conf.loss.get("lambda_depth_prior", 0.1))
+        loss_normal_prior = torch.zeros(1, device=self.device)
+        lambda_normal_prior = 0.0
+        if self.conf.loss.get("use_normal_prior", False) and gpu_batch.prior_normal is not None:
+            with torch.cuda.nvtx.range("loss-normal-prior"):
+                loss_normal_prior = normal_prior_loss(
+                    outputs["pred_dist"],
+                    outputs["pred_opacity"],
+                    gpu_batch.rays_ori,
+                    gpu_batch.rays_dir,
+                    gpu_batch.prior_normal,
+                    gpu_batch.prior_planar,
+                    gpu_batch.prior_confidence,
+                    min_conf,
+                )
+                lambda_normal_prior = float(self.conf.loss.get("lambda_normal_prior", 0.05))
+
         # Total loss
         loss = lambda_l1 * loss_l1 + lambda_ssim * loss_ssim + lambda_opacity * loss_opacity + lambda_scale * loss_scale
+        loss = loss + lambda_depth_prior * loss_depth_prior + lambda_normal_prior * loss_normal_prior
         return dict(
             total_loss=loss,
             l1_loss=lambda_l1 * loss_l1,
@@ -750,6 +783,8 @@ class Trainer3DGRUT:
             ssim_loss=lambda_ssim * loss_ssim,
             opacity_loss=lambda_opacity * loss_opacity,
             scale_loss=lambda_scale * loss_scale,
+            depth_prior_loss=lambda_depth_prior * loss_depth_prior,
+            normal_prior_loss=lambda_normal_prior * loss_normal_prior,
         )
 
     @torch.cuda.nvtx.range("log_validation_iter")
